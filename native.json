@@ -1,0 +1,4 @@
+{
+  "register": "zx_gltf_register",
+  "sources": ["gltf.c", "json.c", "native.c"]
+}

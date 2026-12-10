@@ -1,0 +1,15 @@
+{
+  "format": 1,
+  "name": "ziran/gltf",
+  "description": "Read glTF 2.0 and VRM models from memory with every reference checked.",
+  "entries": {
+    "gltf": {
+      "source": "gltf.ts",
+      "kind": "library"
+    }
+  },
+  "hosts": {
+    "native": "native.json",
+    "include": ["gltf.h"]
+  }
+}
