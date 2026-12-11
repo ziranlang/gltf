@@ -6,10 +6,11 @@ and size is checked before anything is used, so a malformed or unsupported
 file gives a clean error message and the reader never touches memory outside
 the given bytes. External files are never opened.
 
-The reader is C (`gltf.c`, `json.c`, header `gltf.h`). Renderers and other C
-modules include `gltf.h` and use the model directly. `gltf.ts` gives
-TypeScript and Lua `inspect(bytes)`, which reports whether a model reads and
-what it holds.
+`gltf.ts` exposes `inspect(bytes)` to TypeScript and Lua. The C reader
+(`gltf.c`, `json.c`) and summary builder (`inspect.c`) compile into the ZX
+image. Inspection works without native bindings or WebAssembly. The package
+also supplies the same reader sources and `gltf.h` to Three so its native
+renderer can use model data directly.
 
 ## What it reads
 

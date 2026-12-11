@@ -1,7 +1,7 @@
 #include "json.h"
+#include "message.h"
 
 #include <math.h>
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -19,8 +19,12 @@ typedef struct {
 
 static void fail(Reader *reader, const char *message) {
   if (!reader->failed && reader->error && reader->error_size) {
-    snprintf(reader->error, reader->error_size, "JSON %s at byte %zu", message,
-             reader->at);
+    Message output = {reader->error, reader->error_size};
+    message_write(&output, "JSON ");
+    message_write(&output, message);
+    message_write(&output, " at byte ");
+    message_unsigned(&output, reader->at);
+    message_finish(&output);
   }
   reader->failed = 1;
 }
@@ -272,7 +276,8 @@ static double number(Reader *reader) {
   }
   reader->at = at;
   double value = mantissa == 0 ? 0 : mantissa * pow(10.0, exponent);
-  if (!isfinite(value)) {
+  /* Reject overflow before applying the sign of this binary64 number. */
+  if (!(value <= 1.7976931348623157e308)) {
     fail(reader, "has a number out of range");
     return 0;
   }

@@ -3,11 +3,9 @@
 
 #include "gltf.h"
 #include "json.h"
+#include "message.h"
 
-#include <float.h>
 #include <math.h>
-#include <stdarg.h>
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -31,15 +29,44 @@ typedef struct {
   int failed;
 } Loader;
 
-static int fail(Loader *loader, const char *format, ...) {
+/* A diagnostic contains up to two field names and three nonnegative
+   counts or indices. Keep formatting bounded without relying on stdio. */
+static int diagnostic(Loader *loader, const char *format, const char *name,
+                      const char *field, size_t first, size_t second, size_t third) {
   if (!loader->failed && loader->error && loader->error_size) {
-    va_list args;
-    va_start(args, format);
-    vsnprintf(loader->error, loader->error_size, format, args);
-    va_end(args);
+    Message message = {loader->error, loader->error_size};
+    while (*format) {
+      if (*format != '%') {
+        message_byte(&message, *format++);
+        continue;
+      }
+      if (format[1] == 's') {
+        message_write(&message, name);
+        name = field;
+      } else {
+        message_unsigned(&message, first);
+        first = second;
+        second = third;
+      }
+      format += 2;
+    }
+    message_finish(&message);
   }
   loader->failed = 1;
   return 0;
+}
+
+static int fail(Loader *loader, const char *message) {
+  return diagnostic(loader, message, NULL, NULL, 0, 0, 0);
+}
+
+static int fail_field(Loader *loader, const char *format, const char *name,
+                      const char *field) {
+  return diagnostic(loader, format, name, field, 0, 0, 0);
+}
+
+static int fail_index(Loader *loader, const char *format, size_t index) {
+  return diagnostic(loader, format, NULL, NULL, index, 0, 0);
 }
 
 static void *own(Loader *loader, size_t count, size_t size) {
@@ -77,7 +104,7 @@ static int whole(Loader *loader, int index, double minimum, double maximum,
   const JsonValue *value = at(loader, index);
   if (value->type != JSON_NUMBER || value->number != floor(value->number) ||
       value->number < minimum || value->number > maximum) {
-    return fail(loader, "%s is not a whole number in range", what);
+    return fail_field(loader, "%s is not a whole number in range", what, NULL);
   }
   *out = value->number;
   return 1;
@@ -88,7 +115,7 @@ static int index_of(Loader *loader, int object, const char *key, int count,
   int index = member(loader, object, key);
   if (index < 0) {
     if (required) {
-      return fail(loader, "%s has no %s", what, key);
+      return fail_field(loader, "%s has no %s", what, key);
     }
     *out = -1;
     return 1;
@@ -105,7 +132,7 @@ static int size_member(Loader *loader, int object, const char *key, size_t fallb
                        int required, size_t *out, const char *what) {
   int index = member(loader, object, key);
   if (index < 0 && required) {
-    return fail(loader, "%s has no %s", what, key);
+    return fail_field(loader, "%s has no %s", what, key);
   }
   double value;
   if (!whole(loader, index, 0, ZX_GLTF_BYTES_MAX, (double)fallback, &value, what)) {
@@ -123,7 +150,7 @@ static int real(Loader *loader, int index, double fallback, double *out,
   }
   const JsonValue *value = at(loader, index);
   if (value->type != JSON_NUMBER) {
-    return fail(loader, "%s is not a number", what);
+    return fail_field(loader, "%s is not a number", what, NULL);
   }
   *out = value->number;
   return 1;
@@ -137,7 +164,7 @@ static int boolean(Loader *loader, int index, int fallback, int *out,
   }
   const JsonValue *value = at(loader, index);
   if (value->type != JSON_TRUE && value->type != JSON_FALSE) {
-    return fail(loader, "%s is not true or false", what);
+    return fail_field(loader, "%s is not true or false", what, NULL);
   }
   *out = value->type == JSON_TRUE;
   return 1;
@@ -153,7 +180,7 @@ static int name(Loader *loader, int object, const char *key, char *out,
   }
   const char *text = json_text(&loader->json, index);
   if (!text) {
-    return fail(loader, "%s is not a string", key);
+    return fail_field(loader, "%s is not a string", key, NULL);
   }
   size_t length = at(loader, index)->length;
   if (length >= capacity) {
@@ -179,10 +206,10 @@ static int list(Loader *loader, int object, const char *key, int maximum, int *f
   }
   const JsonValue *value = at(loader, index);
   if (value->type != JSON_ARRAY) {
-    return fail(loader, "%s.%s is not a list", what, key);
+    return fail_field(loader, "%s.%s is not a list", what, key);
   }
   if (value->count > maximum) {
-    return fail(loader, "%s.%s has too many entries", what, key);
+    return fail_field(loader, "%s.%s has too many entries", what, key);
   }
   *first = value->first;
   *count = value->count;
@@ -197,14 +224,14 @@ static int numbers(Loader *loader, int object, const char *key, int expected,
   }
   const JsonValue *value = at(loader, index);
   if (value->type != JSON_ARRAY || value->count != expected) {
-    return fail(loader, "%s.%s needs %d numbers", what, key, expected);
+    return diagnostic(loader, "%s.%s needs %d numbers", what, key, expected, 0, 0);
   }
   int item = value->first;
   for (int position = 0; position < expected;
        position++, item = at(loader, item)->next) {
-    if (at(loader, item)->type != JSON_NUMBER || !isfinite(at(loader, item)->number) ||
-        fabs(at(loader, item)->number) > 1e30) {
-      return fail(loader, "%s.%s has a bad number", what, key);
+    if (at(loader, item)->type != JSON_NUMBER ||
+        !(fabs(at(loader, item)->number) <= 1e30)) {
+      return fail_field(loader, "%s.%s has a bad number", what, key);
     }
     out[position] = (float)at(loader, item)->number;
   }
@@ -238,7 +265,7 @@ static int data_uri(Loader *loader, const char *uri, size_t length, unsigned cha
   if (length < 5 || memcmp(uri, "data:", 5) != 0) {
     return fail(loader, "external files are not opened; embed buffers and images");
   }
-  const char *comma = memchr(uri, ',', length);
+  const char *comma = strchr(uri, ',');
   if (!comma) {
     return fail(loader, "data URI has no payload");
   }
@@ -324,7 +351,7 @@ static int read_buffers(Loader *loader) {
     ZxGltfBuffer *buffer = &model->buffers[index];
     if (uri < 0) {
       if (index != 0 || !loader->has_bin || length > loader->bin_length) {
-        return fail(loader, "buffer %d has no data", index);
+        return fail_index(loader, "buffer %d has no data", index);
       }
       buffer->data = loader->bin;
       buffer->length = length;
@@ -332,7 +359,7 @@ static int read_buffers(Loader *loader) {
     }
     const char *text = json_text(&loader->json, uri);
     if (!text) {
-      return fail(loader, "buffer %d uri is not a string", index);
+      return fail_index(loader, "buffer %d uri is not a string", index);
     }
     unsigned char *bytes;
     size_t decoded;
@@ -340,7 +367,7 @@ static int read_buffers(Loader *loader) {
       return 0;
     }
     if (length > decoded) {
-      return fail(loader, "buffer %d is shorter than its byteLength", index);
+      return fail_index(loader, "buffer %d is shorter than its byteLength", index);
     }
     buffer->data = bytes;
     buffer->length = length;
@@ -370,10 +397,10 @@ static int read_views(Loader *loader) {
     }
     if (view->length == 0 || view->offset > model->buffers[view->buffer].length ||
         view->length > model->buffers[view->buffer].length - view->offset) {
-      return fail(loader, "bufferView %d is outside its buffer", index);
+      return fail_index(loader, "bufferView %d is outside its buffer", index);
     }
     if (view->stride && (view->stride < 4 || view->stride > 252 || view->stride % 4)) {
-      return fail(loader, "bufferView %d has a bad byteStride", index);
+      return fail_index(loader, "bufferView %d has a bad byteStride", index);
     }
   }
   return 1;
@@ -434,10 +461,10 @@ static int read_accessors(Loader *loader) {
       return 0;
     }
     if (member(loader, item, "componentType") < 0) {
-      return fail(loader, "accessor %d has no componentType", index);
+      return fail_index(loader, "accessor %d has no componentType", index);
     }
     if (member(loader, item, "sparse") >= 0) {
-      return fail(loader, "accessor %d is sparse, which is not supported", index);
+      return fail_index(loader, "accessor %d is sparse, which is not supported", index);
     }
     accessor->component = (ZxGltfComponent)component;
     accessor->width =
@@ -445,23 +472,23 @@ static int read_accessors(Loader *loader) {
     accessor->count = count;
     int size = component_size(accessor->component);
     if (!size || !accessor->width || count == 0) {
-      return fail(loader, "accessor %d has a bad type", index);
+      return fail_index(loader, "accessor %d has a bad type", index);
     }
     if ((accessor->width == 4 || accessor->width == 9) && size < 4 &&
         strcmp(json_text(&loader->json, member(loader, item, "type")), "VEC4") != 0) {
       /* Padded small matrix columns are not supported. */
-      return fail(loader, "accessor %d is a padded matrix, which is not supported",
-                  index);
+      return fail_index(
+          loader, "accessor %d is a padded matrix, which is not supported", index);
     }
     if (accessor->normalized && (accessor->component == ZX_GLTF_FLOAT ||
                                  accessor->component == ZX_GLTF_UNSIGNED_INT)) {
-      return fail(loader, "accessor %d cannot be normalized", index);
+      return fail_index(loader, "accessor %d cannot be normalized", index);
     }
     size_t element = (size_t)size * (size_t)accessor->width;
     if (accessor->view < 0) {
       accessor->stride = element;
       if (accessor->offset) {
-        return fail(loader, "accessor %d has an offset without data", index);
+        return fail_index(loader, "accessor %d has an offset without data", index);
       }
       continue;
     }
@@ -469,13 +496,13 @@ static int read_accessors(Loader *loader) {
     accessor->stride = view->stride ? view->stride : element;
     if (accessor->stride < element || accessor->offset % (size_t)size ||
         accessor->stride % (size_t)size) {
-      return fail(loader, "accessor %d is misaligned", index);
+      return fail_index(loader, "accessor %d is misaligned", index);
     }
     /* offset + stride * (count - 1) + element <= view length, without
        overflow. */
     if (accessor->offset > view->length || element > view->length - accessor->offset ||
         (count - 1) > (view->length - accessor->offset - element) / accessor->stride) {
-      return fail(loader, "accessor %d reads outside its bufferView", index);
+      return fail_index(loader, "accessor %d reads outside its bufferView", index);
     }
   }
   return 1;
@@ -523,13 +550,13 @@ int zx_gltf_read_float(const ZxGltfModel *model, int index, size_t item, float *
     case ZX_GLTF_BYTE:
       value = (float)(int8_t)raw;
       if (accessor->normalized) {
-        value = fmaxf(value / 127.0f, -1.0f);
+        value = value < -127.0f ? -1.0f : value / 127.0f;
       }
       break;
     case ZX_GLTF_SHORT:
       value = (float)(int16_t)raw;
       if (accessor->normalized) {
-        value = fmaxf(value / 32767.0f, -1.0f);
+        value = value < -32767.0f ? -1.0f : value / 32767.0f;
       }
       break;
     case ZX_GLTF_UNSIGNED_BYTE:
@@ -591,7 +618,8 @@ static int read_images(Loader *loader) {
       return 0;
     }
     if ((uri < 0) == (view < 0)) {
-      return fail(loader, "image %d needs exactly one of uri or bufferView", index);
+      return fail_index(loader, "image %d needs exactly one of uri or bufferView",
+                        index);
     }
     if (view >= 0) {
       const ZxGltfView *source = &model->views[view];
@@ -605,13 +633,13 @@ static int read_images(Loader *loader) {
       unsigned char *bytes;
       if (!text || !data_uri(loader, text, at(loader, uri)->length, &bytes,
                              &image->length, image->mime, sizeof image->mime)) {
-        return text ? 0 : fail(loader, "image %d uri is not a string", index);
+        return text ? 0 : fail_index(loader, "image %d uri is not a string", index);
       }
       image->data = bytes;
     }
     if (strcmp(image->mime, "image/png") != 0 &&
         strcmp(image->mime, "image/jpeg") != 0) {
-      return fail(loader, "image %d is not PNG or JPEG", index);
+      return fail_index(loader, "image %d is not PNG or JPEG", index);
     }
   }
   return 1;
@@ -699,11 +727,11 @@ static int read_materials(Loader *loader) {
                    "material")) {
         return at(loader, pbr)->type == JSON_OBJECT
                    ? 0
-                   : fail(loader, "material %d has a bad pbr", index);
+                   : fail_index(loader, "material %d has a bad pbr", index);
       }
       for (int part = 0; part < 4; part++) {
         if (material->base_color[part] < 0 || material->base_color[part] > 1) {
-          return fail(loader, "material %d base colour is outside 0..1", index);
+          return fail_index(loader, "material %d base colour is outside 0..1", index);
         }
       }
       int texture = member(loader, pbr, "baseColorTexture");
@@ -716,14 +744,14 @@ static int read_materials(Loader *loader) {
                    "material")) {
           return at(loader, texture)->type == JSON_OBJECT
                      ? 0
-                     : fail(loader, "material %d texture", index);
+                     : fail_index(loader, "material %d texture", index);
         }
         material->base_texcoord = (int)coordinate;
       }
     }
     const char *alpha = json_text(&loader->json, member(loader, item, "alphaMode"));
     if (member(loader, item, "alphaMode") >= 0 && !alpha) {
-      return fail(loader, "material %d alphaMode is not a string", index);
+      return fail_index(loader, "material %d alphaMode is not a string", index);
     }
     if (!alpha || strcmp(alpha, "OPAQUE") == 0) {
       material->alpha_mode = ZX_GLTF_ALPHA_OPAQUE;
@@ -732,7 +760,7 @@ static int read_materials(Loader *loader) {
     } else if (strcmp(alpha, "BLEND") == 0) {
       material->alpha_mode = ZX_GLTF_ALPHA_BLEND;
     } else {
-      return fail(loader, "material %d has an unknown alphaMode", index);
+      return fail_index(loader, "material %d has an unknown alphaMode", index);
     }
     double cutoff;
     if (!real(loader, member(loader, item, "alphaCutoff"), 0.5, &cutoff, "material") ||
@@ -741,7 +769,7 @@ static int read_materials(Loader *loader) {
       return 0;
     }
     if (cutoff < 0 || cutoff > 1) {
-      return fail(loader, "material %d alphaCutoff is outside 0..1", index);
+      return fail_index(loader, "material %d alphaCutoff is outside 0..1", index);
     }
     material->alpha_cutoff = (float)cutoff;
     int extensions = member(loader, item, "extensions");
@@ -800,7 +828,7 @@ static int read_attributes(Loader *loader, int object, int *attributes, int targ
     attributes[index] = -1;
   }
   if (object < 0 || at(loader, object)->type != JSON_OBJECT) {
-    return fail(loader, "%s attributes are not an object", what);
+    return fail_field(loader, "%s attributes are not an object", what, NULL);
   }
   for (int item = at(loader, object)->first; item >= 0; item = at(loader, item)->next) {
     const char *key = loader->json.pool + at(loader, item)->key;
@@ -816,12 +844,12 @@ static int read_attributes(Loader *loader, int object, int *attributes, int targ
     }
     const ZxGltfAccessor *data = &loader->model->accessors[(int)accessor];
     if (!attribute_fits(data, attribute, target)) {
-      return fail(loader, "%s %s has the wrong type", what, key);
+      return fail_field(loader, "%s %s has the wrong type", what, key);
     }
     if (*count == 0) {
       *count = data->count;
     } else if (data->count != *count) {
-      return fail(loader, "%s attributes have different counts", what);
+      return fail_field(loader, "%s attributes have different counts", what, NULL);
     }
     attributes[attribute] = (int)accessor;
   }
@@ -899,18 +927,21 @@ static int read_meshes(Loader *loader) {
                     &out->material, "primitive") ||
           !whole(loader, member(loader, primitive, "mode"), 0, 6, 4, &mode,
                  "primitive")) {
-        return loader->failed ? 0 : fail(loader, "mesh %d has a bad primitive", index);
+        return loader->failed
+                   ? 0
+                   : fail_index(loader, "mesh %d has a bad primitive", index);
       }
       if (mode != 4) {
-        return fail(loader, "mesh %d has a primitive that is not triangles", index);
+        return fail_index(loader, "mesh %d has a primitive that is not triangles",
+                          index);
       }
       if (out->attributes[ZX_GLTF_ATTRIBUTE_POSITION] < 0) {
-        return fail(loader, "mesh %d has a primitive without POSITION", index);
+        return fail_index(loader, "mesh %d has a primitive without POSITION", index);
       }
       if ((out->attributes[ZX_GLTF_ATTRIBUTE_JOINTS_0] < 0) !=
           (out->attributes[ZX_GLTF_ATTRIBUTE_WEIGHTS_0] < 0)) {
-        return fail(loader, "mesh %d has JOINTS_0 without WEIGHTS_0 or the reverse",
-                    index);
+        return fail_index(
+            loader, "mesh %d has JOINTS_0 without WEIGHTS_0 or the reverse", index);
       }
       if (out->indices >= 0) {
         const ZxGltfAccessor *indices = &model->accessors[out->indices];
@@ -919,17 +950,17 @@ static int read_meshes(Loader *loader) {
              indices->component != ZX_GLTF_UNSIGNED_SHORT &&
              indices->component != ZX_GLTF_UNSIGNED_INT) ||
             indices->count % 3 != 0) {
-          return fail(loader, "mesh %d has bad indices", index);
+          return fail_index(loader, "mesh %d has bad indices", index);
         }
         for (size_t position = 0; position < indices->count; position++) {
           uint32_t value;
           zx_gltf_read_uint(model, out->indices, position, &value, 1);
           if (value >= vertices) {
-            return fail(loader, "mesh %d has an index past its vertices", index);
+            return fail_index(loader, "mesh %d has an index past its vertices", index);
           }
         }
       } else if (vertices % 3 != 0) {
-        return fail(loader, "mesh %d has an incomplete triangle", index);
+        return fail_index(loader, "mesh %d has an incomplete triangle", index);
       }
       int target_first, target_count;
       if (!list(loader, primitive, "targets", ZX_GLTF_TARGET_MAX, &target_first,
@@ -937,7 +968,8 @@ static int read_meshes(Loader *loader) {
         return 0;
       }
       if (mesh_targets >= 0 && target_count != mesh_targets) {
-        return fail(loader, "mesh %d primitives have different morph targets", index);
+        return fail_index(loader, "mesh %d primitives have different morph targets",
+                          index);
       }
       mesh_targets = target_count;
       out->target_first = model->target_count;
@@ -950,7 +982,8 @@ static int read_meshes(Loader *loader) {
           return 0;
         }
         if (target_vertices && target_vertices != vertices) {
-          return fail(loader, "mesh %d has a morph target of another size", index);
+          return fail_index(loader, "mesh %d has a morph target of another size",
+                            index);
         }
       }
     }
@@ -958,7 +991,7 @@ static int read_meshes(Loader *loader) {
     if (weight_list >= 0) {
       if (at(loader, weight_list)->type != JSON_ARRAY ||
           at(loader, weight_list)->count != mesh_targets) {
-        return fail(loader, "mesh %d weights do not match its targets", index);
+        return fail_index(loader, "mesh %d weights do not match its targets", index);
       }
       if (mesh_targets > 0 && !numbers(loader, item, "weights", mesh_targets,
                                        model->weights + model->weight_count, "mesh")) {
@@ -990,7 +1023,7 @@ static int read_nodes(Loader *loader) {
        index++, item = at(loader, item)->next) {
     ZxGltfNode *node = &model->nodes[index];
     if (at(loader, item)->type != JSON_OBJECT) {
-      return fail(loader, "node %d is not an object", index);
+      return fail_index(loader, "node %d is not an object", index);
     }
     node->rotation[3] = 1;
     node->scale[0] = node->scale[1] = node->scale[2] = 1;
@@ -1007,12 +1040,12 @@ static int read_nodes(Loader *loader) {
     if (node->has_matrix &&
         (member(loader, item, "translation") >= 0 ||
          member(loader, item, "rotation") >= 0 || member(loader, item, "scale") >= 0)) {
-      return fail(loader,
-                  "node %d has both a matrix and translation, rotation or scale",
-                  index);
+      return fail_index(loader,
+                        "node %d has both a matrix and translation, rotation or scale",
+                        index);
     }
     if (node->skin >= 0 && node->mesh < 0) {
-      return fail(loader, "node %d has a skin without a mesh", index);
+      return fail_index(loader, "node %d has a skin without a mesh", index);
     }
     int first, count;
     if (!list(loader, item, "children", ZX_GLTF_TABLE_MAX, &first, &count, "node")) {
@@ -1027,7 +1060,8 @@ static int read_nodes(Loader *loader) {
       }
       int target = (int)value;
       if (target == index || model->nodes[target].parent >= 0) {
-        return fail(loader, "node %d is a child more than once or of itself", target);
+        return fail_index(loader, "node %d is a child more than once or of itself",
+                          target);
       }
       if (model->child_count >= model->node_count) {
         return fail(loader, "nodes have more children than nodes");
@@ -1042,7 +1076,7 @@ static int read_nodes(Loader *loader) {
     int node = index;
     for (int step = 0; node >= 0; step++) {
       if (step > model->node_count) {
-        return fail(loader, "node %d is in a cycle", index);
+        return fail_index(loader, "node %d is in a cycle", index);
       }
       node = model->nodes[node].parent;
     }
@@ -1084,7 +1118,7 @@ static int read_skins(Loader *loader) {
       return 0;
     }
     if (count == 0) {
-      return fail(loader, "skin %d has no joints", index);
+      return fail_index(loader, "skin %d has no joints", index);
     }
     skin->joint_first = model->joint_count;
     skin->joint_count = count;
@@ -1099,9 +1133,9 @@ static int read_skins(Loader *loader) {
       const ZxGltfAccessor *matrices = &model->accessors[skin->inverse_bind];
       if (matrices->width != 16 || matrices->component != ZX_GLTF_FLOAT ||
           matrices->count < (size_t)count) {
-        return fail(loader,
-                    "skin %d inverse bind matrices are not MAT4 floats for every joint",
-                    index);
+        return fail_index(
+            loader, "skin %d inverse bind matrices are not MAT4 floats for every joint",
+            index);
       }
     }
   }
@@ -1113,7 +1147,7 @@ static int read_skins(Loader *loader) {
       continue;
     }
     if (node->skin >= model->skin_count) {
-      return fail(loader, "node %d names a missing skin", index);
+      return fail_index(loader, "node %d names a missing skin", index);
     }
     int joints = model->skins[node->skin].joint_count;
     const ZxGltfMesh *mesh = &model->meshes[node->mesh];
@@ -1129,8 +1163,8 @@ static int read_skins(Loader *loader) {
         zx_gltf_read_uint(model, accessor, vertex, values, 4);
         for (int part = 0; part < 4; part++) {
           if (values[part] >= (uint32_t)joints) {
-            return fail(loader, "node %d mesh names joint %u of a %d-joint skin", index,
-                        values[part], joints);
+            return diagnostic(loader, "node %d mesh names joint %u of a %d-joint skin",
+                              NULL, NULL, index, values[part], joints);
           }
         }
       }
@@ -1172,8 +1206,8 @@ static int read_scenes(Loader *loader) {
         return 0;
       }
       if (model->nodes[(int)value].parent >= 0) {
-        return fail(loader, "scene %d lists node %d, which is not a root", index,
-                    (int)value);
+        return diagnostic(loader, "scene %d lists node %d, which is not a root", NULL,
+                          NULL, index, (int)value, 0);
       }
       model->scene_nodes[model->scene_node_count++] = (int)value;
     }
@@ -1275,7 +1309,7 @@ static int set_bone(Loader *loader, const char *bone, int node, int version_0) {
     return 1;
   }
   if (node < 0 || node >= loader->model->node_count) {
-    return fail(loader, "VRM bone %s names a missing node", bone);
+    return fail_field(loader, "VRM bone %s names a missing node", bone, NULL);
   }
   loader->model->vrm.bones[index] = node;
   return 1;
@@ -1391,7 +1425,9 @@ static int read_vrm1(Loader *loader, int vrm) {
         at(loader, authors)->count > 0) {
       const char *author = json_text(&loader->json, at(loader, authors)->first);
       if (author) {
-        snprintf(model->vrm.author, sizeof model->vrm.author, "%s", author);
+        Message message = {model->vrm.author, sizeof model->vrm.author};
+        message_write(&message, author);
+        message_finish(&message);
       }
     }
   }
@@ -1472,8 +1508,8 @@ static int read_document(Loader *loader) {
          item = at(loader, item)->next) {
       const char *extension = json_text(&loader->json, item);
       if (!extension || !known_required(extension)) {
-        return fail(loader, "model requires the unsupported extension %s",
-                    extension ? extension : "?");
+        return fail_field(loader, "model requires the unsupported extension %s",
+                          extension ? extension : "?", NULL);
       }
     }
   }
@@ -1629,7 +1665,8 @@ static int multiply_matrices(float out[16], const float left[16],
       for (int k = 0; k < 4; k++) {
         value += (double)left[k * 4 + row] * right[col * 4 + k];
       }
-      if (!isfinite(value) || fabs(value) > FLT_MAX) {
+      /* Result must fit a finite glTF binary32 component. */
+      if (!(fabs(value) <= 3.4028234663852886e38)) {
         return 0;
       }
       out[col * 4 + row] = (float)value;
@@ -1645,7 +1682,7 @@ static int posed_matrix(const ZxGltfNode *node, const float *rotation, float out
   }
   double length =
       hypot(hypot(rotation[0], rotation[1]), hypot(rotation[2], rotation[3]));
-  if (!isfinite(length)) {
+  if (!(length <= 1.7976931348623157e308)) {
     return 0;
   }
   if (!length) {

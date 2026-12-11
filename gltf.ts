@@ -1,4 +1,6 @@
-import { native } from "ziran";
+import "./gltf.c";
+import "./json.c";
+import { zx_gltf_inspect } from "./inspect.c";
 
 // glTF 2.0 and VRM models. The reader is C (gltf.c); renderers use gltf.h
 // directly. This entry inspects a model's bytes: whether it reads, what it
@@ -28,4 +30,5 @@ export type ModelSummary =
       vrm: VrmSummary;
     };
 
-export const inspect: (bytes: number[]) => ModelSummary = native("gltf.inspect");
+export const inspect: (bytes: number[]) => ModelSummary = (bytes: number[]) =>
+  zx_gltf_inspect(bytes) as ModelSummary;

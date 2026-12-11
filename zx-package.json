@@ -10,6 +10,6 @@
   },
   "hosts": {
     "native": "native.json",
-    "include": ["gltf.h", "json.h"]
+    "include": ["gltf.h", "json.h", "message.h"]
   }
 }
