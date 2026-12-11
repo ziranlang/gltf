@@ -312,6 +312,17 @@ int zx_gltf_find_node(const ZxGltfModel *model, const char *name);
    from its translation, rotation and scale. */
 void zx_gltf_local_matrix(const ZxGltfNode *node, float out[16]);
 
+/* Resolve all nodes in model space. Optional rotations contain one rest-local
+   XYZW quaternion delta per node, with zero quaternions leaving nodes alone.
+   The caller supplies node_count matrices. Returns zero on failure. */
+int zx_gltf_world_matrices(const ZxGltfModel *model, const float (*rotations)[4],
+                           float (*world)[16]);
+
+/* Fill the skin's joint_count matrices with joint world * inverse bind.
+   These matrices map skin vertices directly into model space. */
+int zx_gltf_skin_matrices(const ZxGltfModel *model, int skin_index,
+                          const float (*world)[16], float (*palette)[16]);
+
 /* The VRM bone's name ("hips", "leftUpperArm", ...). */
 const char *zx_gltf_bone_name(ZxGltfBone bone);
 

@@ -76,6 +76,16 @@ static void check_fixtures(void) {
     expect(zx_gltf_read_float(skinned, 4, 1, bind, 16) && bind[13] == -1 &&
                bind[0] == 1,
            "inverse bind");
+    float world[3][16], palette[2][16];
+    const float pose[3][4] = {{0}, {0, 0, 1, 0}, {0}};
+    expect(zx_gltf_world_matrices(skinned, NULL, world) &&
+               zx_gltf_skin_matrices(skinned, 0, (const float(*)[16])world, palette) &&
+               palette[1][5] == 1 && palette[1][13] == 0,
+           "bind pose cancels the inverse bind translation");
+    expect(zx_gltf_world_matrices(skinned, pose, world) &&
+               zx_gltf_skin_matrices(skinned, 0, (const float(*)[16])world, palette) &&
+               palette[1][5] == -1 && palette[1][13] == 2 && world[2][13] == 1,
+           "local rotation follows hierarchy before applying inverse bind");
     zx_gltf_free(skinned);
   }
   ZxGltfModel *multi = load(FIXTURE_MULTI_MESH);

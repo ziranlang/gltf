@@ -4,6 +4,7 @@
 #include "gltf.h"
 #include "json.h"
 
+#include <float.h>
 #include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -1618,4 +1619,122 @@ void zx_gltf_local_matrix(const ZxGltfNode *node, float out[16]) {
   out[13] = node->translation[1];
   out[14] = node->translation[2];
   out[15] = 1;
+}
+
+static int multiply_matrices(float out[16], const float left[16],
+                             const float right[16]) {
+  for (int col = 0; col < 4; col++) {
+    for (int row = 0; row < 4; row++) {
+      double value = 0;
+      for (int k = 0; k < 4; k++) {
+        value += (double)left[k * 4 + row] * right[col * 4 + k];
+      }
+      if (!isfinite(value) || fabs(value) > FLT_MAX) {
+        return 0;
+      }
+      out[col * 4 + row] = (float)value;
+    }
+  }
+  return 1;
+}
+
+static int posed_matrix(const ZxGltfNode *node, const float *rotation, float out[16]) {
+  zx_gltf_local_matrix(node, out);
+  if (!rotation) {
+    return 1;
+  }
+  double length =
+      hypot(hypot(rotation[0], rotation[1]), hypot(rotation[2], rotation[3]));
+  if (!isfinite(length)) {
+    return 0;
+  }
+  if (!length) {
+    return 1;
+  }
+
+  ZxGltfNode delta = {.scale = {1, 1, 1}};
+  for (int i = 0; i < 4; i++) {
+    delta.rotation[i] = (float)(rotation[i] / length);
+  }
+  float change[16], rest[16];
+  zx_gltf_local_matrix(&delta, change);
+  memcpy(rest, out, sizeof rest);
+  /* Cancel the authored scale before applying the local-axis rotation, then
+     restore it. For matrix-authored nodes obtain scale from the column lengths. */
+  for (int axis = 0; axis < 3; axis++) {
+    const float *column = rest + axis * 4;
+    double scale = node->has_matrix ? hypot(hypot(column[0], column[1]), column[2])
+                                    : node->scale[axis];
+    if (!scale) {
+      return 0;
+    }
+    for (int j = 0; j < 3; j++) {
+      rest[axis * 4 + j] = (float)(rest[axis * 4 + j] / scale);
+      change[axis * 4 + j] = (float)(change[axis * 4 + j] * scale);
+    }
+  }
+  return multiply_matrices(out, rest, change);
+}
+
+static int resolve_world(const ZxGltfModel *model, int index,
+                         const float (*rotations)[4], float (*world)[16],
+                         unsigned char *ready) {
+  if (ready[index]) {
+    return 1;
+  }
+  const ZxGltfNode *node = &model->nodes[index];
+  float local[16];
+  if (!posed_matrix(node, rotations ? rotations[index] : NULL, local)) {
+    return 0;
+  }
+  if (node->parent < 0) {
+    memcpy(world[index], local, sizeof local);
+  } else if (!resolve_world(model, node->parent, rotations, world, ready) ||
+             !multiply_matrices(world[index], world[node->parent], local)) {
+    return 0;
+  }
+  ready[index] = 1;
+  return 1;
+}
+
+int zx_gltf_world_matrices(const ZxGltfModel *model, const float (*rotations)[4],
+                           float (*world)[16]) {
+  if (!model || (model->node_count && !world)) {
+    return 0;
+  }
+  unsigned char *ready = calloc((size_t)model->node_count + 1, 1);
+  if (!ready) {
+    return 0;
+  }
+  int ok = 1;
+  for (int index = 0; index < model->node_count; index++) {
+    if (!resolve_world(model, index, rotations, world, ready)) {
+      ok = 0;
+      break;
+    }
+  }
+  free(ready);
+  return ok;
+}
+
+int zx_gltf_skin_matrices(const ZxGltfModel *model, int skin_index,
+                          const float (*world)[16], float (*palette)[16]) {
+  if (!model || skin_index < 0 || skin_index >= model->skin_count || !world ||
+      !palette) {
+    return 0;
+  }
+  const ZxGltfSkin *skin = &model->skins[skin_index];
+  for (int index = 0; index < skin->joint_count; index++) {
+    int joint = model->joints[skin->joint_first + index];
+    if (skin->inverse_bind < 0) {
+      memcpy(palette[index], world[joint], sizeof palette[index]);
+    } else {
+      float bind[16];
+      if (!zx_gltf_read_float(model, skin->inverse_bind, (size_t)index, bind, 16) ||
+          !multiply_matrices(palette[index], world[joint], bind)) {
+        return 0;
+      }
+    }
+  }
+  return 1;
 }
