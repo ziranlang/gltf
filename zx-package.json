@@ -1,6 +1,7 @@
 {
   "format": 1,
   "name": "ziran/gltf",
+  "license": "BSD-3-Clause",
   "description": "Read glTF 2.0 and VRM models from memory with every reference checked.",
   "entries": {
     "gltf": {
@@ -11,5 +12,6 @@
   "hosts": {
     "native": "native.json",
     "include": ["gltf.h", "json.h", "message.h"]
-  }
+  },
+  "assets": ["LICENSE"]
 }
