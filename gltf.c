@@ -638,8 +638,9 @@ static int read_images(Loader *loader) {
       image->data = bytes;
     }
     if (strcmp(image->mime, "image/png") != 0 &&
-        strcmp(image->mime, "image/jpeg") != 0) {
-      return fail_index(loader, "image %d is not PNG or JPEG", index);
+        strcmp(image->mime, "image/jpeg") != 0 &&
+        strcmp(image->mime, "image/webp") != 0) {
+      return fail_index(loader, "image %d is not PNG, JPEG or WebP", index);
     }
   }
   return 1;
@@ -695,6 +696,20 @@ static int read_textures(Loader *loader) {
         !index_of(loader, item, "sampler", model->sampler_count, 0, &texture->sampler,
                   "texture")) {
       return 0;
+    }
+    int extensions = member(loader, item, "extensions");
+    int webp = extensions < 0 ? -1 : member(loader, extensions, "EXT_texture_webp");
+    if (webp >= 0) {
+      if (!index_of(loader, webp, "source", model->image_count, 1, &texture->image,
+                    "EXT_texture_webp")) {
+        return 0;
+      }
+      if (strcmp(model->images[texture->image].mime, "image/webp")) {
+        return fail_index(loader, "texture %d needs a WebP image", index);
+      }
+    } else if (texture->image >= 0 &&
+               !strcmp(model->images[texture->image].mime, "image/webp")) {
+      return fail_index(loader, "texture %d needs EXT_texture_webp", index);
     }
   }
   return 1;
@@ -1486,7 +1501,8 @@ static int read_vrm(Loader *loader) {
 /* --- Document ------------------------------------------------------------------- */
 
 static int known_required(const char *extension) {
-  return strcmp(extension, "KHR_materials_unlit") == 0;
+  return strcmp(extension, "KHR_materials_unlit") == 0 ||
+         strcmp(extension, "EXT_texture_webp") == 0;
 }
 
 static int read_document(Loader *loader) {

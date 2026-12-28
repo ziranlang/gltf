@@ -22,7 +22,7 @@ renderer can use model data directly.
   morph targets with default weights. Indices and joint numbers are checked
   against the vertices and the node's skin.
 - Materials (base colour factor and texture, alpha mode and cutoff, double
-  sided, `KHR_materials_unlit`), textures, PNG and JPEG images, samplers.
+  sided, `KHR_materials_unlit`), textures, PNG, JPEG and `EXT_texture_webp` images, samplers.
 - Nodes with names, children (one parent each, no cycles), meshes, skins and
   either a matrix or translation, rotation and scale; skins with joints and
   inverse bind matrices; scenes.

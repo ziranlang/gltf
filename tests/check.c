@@ -169,6 +169,23 @@ static void broken(const char *replace, const char *with, const char *what) {
   free(bytes);
 }
 
+static void check_webp(void) {
+  const char *sources[] = {"0", "1", "-1", "null"};
+  for (size_t i = 0; i < sizeof sources / sizeof *sources; i++) {
+    char text[512], error[256];
+    int n = snprintf(text, sizeof text,
+                     "{\"asset\":{\"version\":\"2.0\"},"
+                     "\"extensionsRequired\":[\"EXT_texture_webp\"],"
+                     "\"images\":[{\"uri\":\"data:image/webp;base64,AA==\"}],"
+                     "\"textures\":[{\"extensions\":{\"EXT_texture_webp\":{\"source\":%s}}}]}",
+                     sources[i]);
+    ZxGltfModel *m = zx_gltf_load((unsigned char *)text, (size_t)n, error, sizeof error);
+    expect(i ? !m && error[0] : m && m->textures[0].image == 0,
+           "WebP extension source validation");
+    zx_gltf_free(m);
+  }
+}
+
 static void check_broken(void) {
   broken("\"version\":\"2.0\"", "\"version\":\"1.0\"", "glTF 1 refused");
   broken("\"count\":6,\"type\":\"VEC3\"", "\"count\":7,\"type\":\"VEC3\"",
@@ -201,6 +218,7 @@ static void check_broken(void) {
 int main(void) {
   check_fixtures();
   check_broken();
+  check_webp();
   for (int index = 0; index < kept_count; index++) {
     free(kept[index]);
   }
